@@ -5,7 +5,7 @@ using System.Windows.Forms;
 
 namespace WinCopy {
     internal static class Design {
-        public static readonly Color Ink = Color.FromArgb(32,39,60), Muted = Color.FromArgb(116,125,147), Accent = Color.FromArgb(91,86,224), Canvas = Color.FromArgb(246,247,252), Border = Color.FromArgb(229,232,243);
+        public static readonly Color Ink = Color.FromArgb(32,39,60), Muted = Color.FromArgb(90,100,126), Accent = Color.FromArgb(91,86,224), Canvas = Color.FromArgb(245,246,252), Border = Color.FromArgb(229,232,243);
         public static GraphicsPath Round(Rectangle r, int radius) {
             var p=new GraphicsPath(); int d=Math.Max(2,Math.Min(radius*2,Math.Min(r.Width,r.Height)));
             p.AddArc(r.Left,r.Top,d,d,180,90);p.AddArc(r.Right-d,r.Top,d,d,270,90);p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);p.AddArc(r.Left,r.Bottom-d,d,d,90,90);p.CloseFigure();return p;

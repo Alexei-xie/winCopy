@@ -65,10 +65,10 @@ namespace WinCopy {
         void SetupFeedback(TableLayoutPanel layout){
             var row=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding.Empty};row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,48));row.Controls.Add(status,0,0);row.Controls.Add(undoLink,1,0);layout.Controls.Add(row,0,7);
             tips.SetToolTip(undoLink,"撤销最近一次普通历史删除 · Ctrl + Z · 10 秒内有效");undoLink.LinkClicked+=delegate{UndoDeletion();};undoTimer.Interval=10000;undoTimer.Tick+=delegate{ClearUndo();};
-            feedbackTimer.Interval=3500;feedbackTimer.Tick+=delegate{feedbackTimer.Stop();activityLabel.ForeColor=Muted;activityLabel.Text=paused?"记录已暂停 · 在更多菜单中继续":"留住灵感，让复制更轻松";};
+            feedbackTimer.Interval=3500;feedbackTimer.Tick+=delegate{feedbackTimer.Stop();activityLabel.ForeColor=Muted;UpdateActivity();};
             Disposed+=delegate{undoTimer.Dispose();feedbackTimer.Dispose();thumbnails.Dispose();deletion.Clear();if(picture.Image!=null){picture.Image.Dispose();picture.Image=null;}tips.Dispose();};
         }
-        void NotifyAction(string message){SetStatus(message);activityLabel.Text=message;activityLabel.ForeColor=Accent;feedbackTimer.Stop();feedbackTimer.Start();}
+        void NotifyAction(string message){activityLabel.Text=message;activityLabel.ForeColor=Accent;feedbackTimer.Stop();feedbackTimer.Start();}
         void ClearUndo(){deletion.Clear();undoTimer.Stop();undoLink.Visible=false;}
         void UndoDeletion(){var clip=deletion.Restore(db,DateTime.UtcNow);ClearUndo();if(clip==null){NotifyAction("撤销已过期或记录已被清理");return;}Changed();if(list.Items.Contains(clip))list.SelectedItem=clip;NotifyAction("已恢复记录");}
     }

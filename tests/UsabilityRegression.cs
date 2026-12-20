@@ -32,6 +32,26 @@ class UsabilityRegression {
         var list=(ListBox)Field(main,"list");list.SelectedItem=photo;Call(main,"DeleteSelected");Check(!data.Items.Contains(photo)&&((LinkLabel)Field(main,"undoLink")).Visible,"UI delete offers undo");Call(main,"UndoDeletion");Check(data.Items.Contains(photo)&&!((LinkLabel)Field(main,"undoLink")).Visible,"UI undo restores image");
         list.SelectedItem=photo;Call(main,"TogglePin");Check(photo.Pinned&&((Button)Field(main,"pinAction")).Text=="已收藏","Favorite state feedback");
         ((TextBox)Field(main,"search")).Text="demo";Application.DoEvents();Check(list.Items.Count==3,"Source and deep text search");Shot(main,"usability-preview.png");
+        var search=(TextBox)Field(main,"search");
+        search.Focus();
+        Check(list.SelectedIndex==0,"Start from first match");
+        Call(main,"HandleKeys",main,new KeyEventArgs(Keys.Down));
+        Check(list.SelectedIndex==1 && search.Focused,"Browse results without losing search focus");
+        Call(main,"HandleKeys",main,new KeyEventArgs(Keys.Up));
+        Check(list.SelectedIndex==0,"Move back to first match");
+        var snippet=new Clip{Snippet=true,Title="QuickReply",Group="Team",Text="Hello"};
+        data.Items.Add(snippet);
+        search.Text="quickreply";
+        Check(list.Items.Count==1 && list.SelectedItem==snippet,"Find snippet in history search");
+        search.Text="absent-match";
+        Check(!((Button)Field(main,"primaryAction")).Enabled,"Empty search disables paste");
+        Call(main,"HandleKeys",main,new KeyEventArgs(Keys.Escape));
+        Check(main.Visible && search.TextLength==0 && list.Items.Count==3,"Escape clears search and restores history");
+        data.Items.Remove(snippet);
+        data.AutoPaste=false;
+        Call(main,"RefreshItems");
+        Check(!((Button)Field(main,"copyAction")).Visible && ((Button)Field(main,"primaryAction")).Text.StartsWith("复制"),"Copy-only mode");
+        data.AutoPaste=true;
         using(var settings=new SettingsDialog(data)){
             settings.StorageDirectory=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"missing-usage-folder");settings.Show();settings.ShowSection("存储");Application.DoEvents();var label=All(settings).OfType<Label>().First(x=>x.Text.StartsWith("当前数据文件"));Check(label.Text.Contains("尚未保存")&&label.Text.Contains("图片 1 张"),"Storage stats scope");
             var scroll=All(settings).OfType<Panel>().First(x=>x.AutoScroll&&x.Visible);scroll.ScrollControlIntoView(label);Application.DoEvents();Shot(settings,"usage-preview.png");settings.Close();

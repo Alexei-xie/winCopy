@@ -10,7 +10,24 @@ $assembly = [Reflection.Assembly]::LoadFrom($exe)
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $main = New-Object WinCopy.MainWindow($false)
 try {
-    $flags = [Reflection.BindingFlags]"Instance,NonPublic"; $main.GetType().GetField("storageBlocked", $flags).SetValue($main, $true); $demo = New-Object WinCopy.Database; $demo.Hotkey = "J"; foreach ($text in @("Design notes - winCopy", "https://github.com/Clipy/Clipy", "A little less searching. A little more creating.", "Meeting notes")) { $clip = New-Object WinCopy.Clip; $clip.Text = $text; $clip.Source = "Demo"; $demo.Items.Add($clip) }; $main.GetType().GetField("db", $flags).SetValue($main, $demo); $main.GetType().GetMethod("RefreshItems", $flags).Invoke($main, @()); $main.Show(); [System.Windows.Forms.Application]::DoEvents()
+    $flags = [Reflection.BindingFlags]"Instance,NonPublic"; $main.GetType().GetField("storageBlocked", $flags).SetValue($main, $true); $demo = New-Object WinCopy.Database; $demo.Hotkey = "J"; $examples = @(
+        @("周五下午三点，和设计组一起过一下新版原型。","WeChat"),
+        @("https://github.com/Alexei-xie/winCopy","Edge"),
+        @("春日影展 · 视觉方案.pdf","Explorer"),
+        @("收到，我整理好后发到群里。","WeChat"),
+        @("品牌主色  #5B56E0","Figma"),
+        @("Coffee & Code","Notes")
+    )
+    foreach ($entry in $examples) {
+        $clip = New-Object WinCopy.Clip
+        $clip.Text = $entry[0]
+        $clip.Source = $entry[1]
+        $clip.Created = [DateTime]::Now.AddMinutes(-8 * $demo.Items.Count)
+        if ($clip.Source -eq "Explorer") { $clip.Kind = "文件"; $clip.Files = @($clip.Text) }
+        $clip.Pinned = $clip.Source -eq "Edge"
+        $demo.Items.Add($clip)
+    }
+    $main.GetType().GetField("db", $flags).SetValue($main, $demo); $main.GetType().GetMethod("RefreshItems", $flags).Invoke($main, @()); $main.Show(); [System.Windows.Forms.Application]::DoEvents()
     if ($main.Width -ne 480 -or $main.FormBorderStyle -ne "None" -or $main.ShowInTaskbar) { throw "Popup geometry regression" }
     $bitmap = New-Object System.Drawing.Bitmap($main.Width, $main.Height)
     $main.DrawToBitmap($bitmap, (New-Object System.Drawing.Rectangle(0, 0, $main.Width, $main.Height)))

@@ -56,7 +56,7 @@ namespace WinCopy {
             save.Interval = 650; save.Tick += delegate { save.Stop(); SaveNow(); };
             tray.Icon = Icon; tray.Text = "winCopy · Ctrl + Alt + " + db.Hotkey; tray.Visible = true;
             var menu = new ContextMenuStrip(); menu.Items.Add("打开 winCopy", null, delegate { OpenPanel(); });
-            var pause = new ToolStripMenuItem("暂停记录") { CheckOnClick = true }; pause.CheckedChanged += delegate { paused = pause.Checked; SetStatus(paused ? "已暂停记录" : "正在记录剪贴板"); }; menu.Items.Add(pause);
+            var pause = new ToolStripMenuItem("暂停记录") { CheckOnClick = true }; menu.Opening += delegate { pause.Checked = paused; }; pause.Click += delegate { paused = pause.Checked; RefreshItems(); }; menu.Items.Add(pause);
             menu.Items.Add("设置", null, delegate { OpenPanel(); Settings(); }); menu.Items.Add("检查更新", null, delegate { ShowUpdate(); }); menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出 winCopy", null, delegate { quitting = true; Close(); }); tray.ContextMenuStrip = menu; tray.DoubleClick += delegate { OpenPanel(); };
             Shown += delegate { if (startupHidden) Hide(); else search.Focus(); };
@@ -74,34 +74,61 @@ namespace WinCopy {
         Clip Selected { get { return list.SelectedItem as Clip; } }
         void RefreshItems() {
             if (loading) return; loading = true;
-            var selectedId = Selected == null ? "" : Selected.Id;
+            var selectedId = resetSelection || Selected == null ? "" : Selected.Id;
+            resetSelection = false;
+            hovered = -1;
             string group = groups.SelectedItem as string ?? "所有分组";
             groups.Items.Clear(); groups.Items.Add("所有分组"); foreach (var g in db.Items.Where(x => x.Snippet).Select(x => x.Group).Distinct().OrderBy(x => x)) groups.Items.Add(g);
             groups.SelectedItem = groups.Items.Contains(group) ? group : "所有分组"; groups.Enabled = view == "常用片段"; groups.Visible = false;
             SyncGroupStrip();
             thumbnails.Retain(db.Items);
             var q = search.Text.Trim();
-            var items = db.Items.Where(x => view == "常用片段" ? x.Snippet : view == "收藏" ? x.Pinned : !x.Snippet && (view == "全部历史" || x.Kind == view));
+            var items = view == "全部历史" && q.Length > 0 ? db.Items.AsEnumerable() : db.Items.Where(x => view == "常用片段" ? x.Snippet : view == "收藏" ? x.Pinned : !x.Snippet && (view == "全部历史" || x.Kind == view));
             if (view == "常用片段" && (string)groups.SelectedItem != "所有分组") items = items.Where(x => x.Group == (string)groups.SelectedItem);
-            if (q.Length > 0) items = items.Where(x => (x.Preview + " " + x.Text + " " + x.Source + " " + (x.Snippet ? x.Group : "")).IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
-            list.BeginUpdate(); list.Items.Clear(); foreach (var c in view=="常用片段"?db.OrderedSnippets().Where(new HashSet<Clip>(items).Contains):items.OrderByDescending(x => x.Pinned).ThenByDescending(x => x.Created)) list.Items.Add(c); list.EndUpdate();
+            if (q.Length > 0) items = items.Where(x => Matches(x.Text,q) || (x.Image != null && Matches(x.Preview,q)) || Matches(x.Source,q) ||
+                (x.Snippet && (Matches(x.Title,q) || Matches(x.Group,q))));
+            list.BeginUpdate(); list.Items.Clear(); foreach (var c in view=="常用片段"?db.OrderedSnippets().Where(new HashSet<Clip>(items).Contains):items.OrderByDescending(x => x.Created)) list.Items.Add(c); list.EndUpdate();
             foreach (var b in nav) { b.BackColor = b.Text == view ? Accent : Color.FromArgb(247, 248, 250); b.ForeColor = b.Text == view ? Color.White : Ink; }
+            emptyState.Visible = list.Items.Count == 0;
+            emptyState.Text = q.Length > 0 ? "没有匹配的内容\n\n试试其他关键词，或清除搜索" :
+                view == "收藏" ? "还没有收藏 · 选中记录后点击收藏" :
+                view == "常用片段" ? "点击下方「新建」保存第一条片段" :
+                paused ? "记录已暂停，可在更多菜单中恢复" : "复制文字、图片或文件后在这里查看";
+            if (emptyState.Visible) emptyState.BringToFront();
+            int index = list.Items.Cast<Clip>().ToList().FindIndex(x => x.Id == selectedId);
+            list.SelectedIndex = index >= 0 ? index : list.Items.Count > 0 ? 0 : -1;
             loading = false;
-            emptyState.Visible = list.Items.Count == 0; emptyState.Text = search.Text.Length > 0 ? "\u6ca1\u6709\u5339\u914d\u7684\u5185\u5bb9" : "\u590d\u5236\u6587\u5b57\u3001\u56fe\u7247\u6216\u6587\u4ef6\u5373\u53ef\u5f00\u59cb"; if (emptyState.Visible) emptyState.BringToFront(); int index = list.Items.Cast<Clip>().ToList().FindIndex(x => x.Id == selectedId); list.SelectedIndex = index >= 0 ? index : list.Items.Count > 0 ? 0 : -1; ShowDetail();
-            if(q.Length>0)sectionLabel.Text="搜索结果 · "+list.Items.Count+" 条";
-            SetStatus(String.Format("{0} · {1} 条    Ctrl+Alt+{2}    Enter 粘贴    Esc 收起", paused ? "记录已暂停" : "正在记录", list.Items.Count, db.Hotkey));
+            ShowDetail();
+            if (q.Length > 0) sectionLabel.Text = view == "全部历史" ? "历史与片段" : "搜索结果";
+            sectionLabel.Text += "  ·  " + list.Items.Count;
+            SetStatus(DefaultStatus);
+        }
+        static bool Matches(string value, string query) {
+            return value != null && value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        string DefaultStatus {
+            get { return "↑ ↓ 选择     Enter " + (db.AutoPaste ? "粘贴     Ctrl + Enter 复制" : "复制") + "     Esc " + (search.TextLength > 0 ? "清除搜索" : "收起"); }
         }
         void ShowDetail() {
             if (loading) return; var c = Selected;
-            if(pinAction!=null){pinAction.Text=c!=null&&c.Pinned?"已收藏":"收藏";pinAction.AccessibleName=c!=null&&c.Pinned?"取消收藏当前记录":"收藏当前记录";}
+            primaryAction.Text = db.AutoPaste ? "粘贴  ↵" : "复制  ↵";
+            tips.SetToolTip(primaryAction, db.AutoPaste ? "粘贴到之前的应用 · Enter" : "复制到剪贴板 · Enter");
+            copyAction.Visible = db.AutoPaste;
+            primaryAction.Enabled = pinAction.Enabled = copyAction.Enabled = c != null;
+            pinAction.Text = c != null && c.Pinned ? "已收藏" : "收藏";
+            pinAction.AccessibleName = c != null && c.Pinned ? "取消收藏当前记录" : "收藏当前记录";
             if (picture.Image != null) { var old = picture.Image; picture.Image = null; old.Dispose(); }
             picture.Visible = c != null && c.Image != null; preview.Visible = !picture.Visible;
-            detailTitle.Text = c == null ? "从一次复制开始" : c.Snippet ? c.Title : c.Kind + "预览";
+            detailTitle.Text = c == null ? "预览" : c.Snippet ? c.Title : c.Kind + "预览";
             detailMeta.Text = c == null ? "复制文字、图片或文件\n它们会自动出现在这里" : c.Created.ToString("yyyy-MM-dd HH:mm:ss") + "\n" + (c.Snippet ? "分组：" + c.Group : c.Source);
-            preview.Text = c == null ? "搜索历史、收藏常用内容，或创建你的第一个片段。\r\n\r\nCtrl + Alt + " + db.Hotkey + " 随时呼出。" : c.Text;
+            preview.Text = c == null ? "选中一条记录即可预览" : c.Text;
             if (picture.Visible) { try { using (var ms = new MemoryStream(c.Image)) using (var image = Image.FromStream(ms)) picture.Image = new Bitmap(image); } catch { picture.Visible = false; preview.Visible = true; preview.Text = "图片数据无法预览"; } }
         }
-        void SetStatus(string message) { status.Text = message; if(!feedbackTimer.Enabled)activityLabel.Text = paused ? "记录已暂停 · 在更多菜单中继续" : "留住灵感，让复制更轻松"; }
+        void SetStatus(string message) {
+            status.Text = message;
+            if (!feedbackTimer.Enabled) UpdateActivity();
+        }
+        void UpdateActivity() { activityLabel.Text = paused ? "已暂停 · 更多中恢复" : "●  记录中    Ctrl + Alt + " + db.Hotkey; }
         void Changed() { db.Prune(); SyncSnippetHotkeys(); RefreshItems(); save.Stop(); save.Start(); }
         void SaveNow() { if (storageBlocked) return; try { store.Save(db); } catch (Exception ex) { SetStatus("保存失败：" + ex.Message); } }
         protected override void OnHandleCreated(EventArgs e) {
@@ -137,10 +164,31 @@ namespace WinCopy {
             } catch (System.Runtime.InteropServices.ExternalException) { if (++attempts < 8) capture.Start(); else SetStatus("剪贴板忙，本次读取已跳过"); }
             catch (Exception ex) { SetStatus("无法读取该内容：" + ex.Message); }
         }
-        void OpenPanel() { var h = Native.GetForegroundWindow(); if (h != Handle && Native.ProcessName(h) != System.Diagnostics.Process.GetCurrentProcess().ProcessName) target = h; PositionPopup(); Show(); WindowState = FormWindowState.Normal; Native.SetForegroundWindow(Handle); Activate(); search.Focus(); search.SelectAll(); db.Prune(); RefreshItems(); }
+        void OpenPanel() {
+            var h = Native.GetForegroundWindow();
+            if (h != Handle && Native.ProcessName(h) != System.Diagnostics.Process.GetCurrentProcess().ProcessName) target = h;
+            if (!Visible) {
+                loading = true;
+                search.Clear();
+                view = "全部历史";
+                groups.SelectedIndex = 0;
+                resetSelection = true;
+                loading = false;
+            }
+            db.Prune();
+            RefreshItems();
+            PositionPopup();
+            Show();
+            WindowState = FormWindowState.Normal;
+            Native.SetForegroundWindow(Handle);
+            Activate();
+            search.Focus();
+            search.SelectAll();
+        }
         void UseSelected(bool plain, bool copyOnly) {UseClip(Selected,plain,copyOnly);}
         void UseClip(Clip c,bool plain,bool copyOnly) {
             if(c==null)return;
+            if(plain && c.Image!=null){NotifyAction("图片不支持纯文本粘贴");return;}
             try {
                 var intendedTarget=target;c=ExpandSnippet(c);if(c==null)return;target=intendedTarget;
                 var data = new DataObject();
@@ -164,11 +212,18 @@ namespace WinCopy {
             } catch (Exception ex) { MessageBox.Show("复制失败，请稍后重试。\n" + ex.Message, "winCopy"); }
         }
         void HandleKeys(object sender, KeyEventArgs e) {
-            if (e.KeyCode == Keys.Escape) { Hide(); e.Handled = true; }
+            if (e.KeyCode == Keys.Escape) {
+                if (search.TextLength > 0) { search.Clear(); search.Focus(); }
+                else Hide();
+                e.SuppressKeyPress = true;
+            }
             else if(e.Control && e.KeyCode==Keys.Z && !search.Focused && !preview.Focused && deletion.Available(DateTime.UtcNow)){UndoDeletion();e.SuppressKeyPress=true;}
-            else if (e.Control && e.KeyCode == Keys.F) { search.Focus(); e.SuppressKeyPress = true; }
-            else if (e.KeyCode == Keys.Enter && !preview.Focused) { UseSelected(e.Shift, e.Control); e.SuppressKeyPress = true; }
-            else if (e.KeyCode == Keys.Down && search.Focused && list.Items.Count > 0) { list.Focus(); e.SuppressKeyPress = true; }
+            else if (e.Control && e.KeyCode == Keys.F) { search.Focus(); search.SelectAll(); e.SuppressKeyPress = true; }
+            else if (e.KeyCode == Keys.Enter && (search.Focused || list.Focused || groupStrip.Focused)) { UseSelected(e.Shift, e.Control); e.SuppressKeyPress = true; }
+            else if ((e.KeyCode == Keys.Down || e.KeyCode == Keys.Up) && search.Focused && list.Items.Count > 0) {
+                list.SelectedIndex = Math.Max(0, Math.Min(list.Items.Count - 1, list.SelectedIndex + (e.KeyCode == Keys.Down ? 1 : -1)));
+                e.SuppressKeyPress = true;
+            }
             else if (e.KeyCode == Keys.Delete && list.Focused) { DeleteSelected(); e.SuppressKeyPress = true; }
         }
         void DeleteSelected() { var c = Selected; if (c == null) return; if ((c.Pinned || c.Snippet) && MessageBox.Show("删除此收藏或片段？", "winCopy", MessageBoxButtons.YesNo) != DialogResult.Yes) return; ClearUndo(); if(!c.Pinned&&!c.Snippet){deletion.Remember(c,DateTime.UtcNow);undoLink.Visible=true;undoTimer.Start();} db.Items.Remove(c); Changed(); NotifyAction(undoLink.Visible?"已删除 · 10 秒内可撤销":"已删除"); }
@@ -184,7 +239,7 @@ namespace WinCopy {
             if (original != null && original.Kind != "文本") { SetStatus("只有文本可以保存为片段"); return; }
             using (var editor = new SnippetEditor(original, db.GetGroups())) if (editor.ShowDialog(this) == DialogResult.OK) {
                 var c = original != null && original.Snippet ? original : new Clip(); c.Snippet = true; c.Title = editor.TitleValue; c.Group = editor.GroupValue; c.Text = editor.BodyValue; c.Html = ""; c.Rtf = ""; c.Created = DateTime.Now;
-                if (!db.Items.Contains(c)) db.Items.Insert(0, c); view = "常用片段"; Changed(); groups.SelectedItem = c.Group; RefreshItems();
+                if (!db.Items.Contains(c)) db.Items.Insert(0, c); view = "常用片段"; search.Clear(); Changed(); groups.SelectedItem = c.Group; RefreshItems(); list.SelectedItem = c;
             }
         }
         void Settings() {
