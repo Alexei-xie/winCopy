@@ -29,11 +29,11 @@ namespace WinCopy {
         Database db;
         Store store = new Store(StorageLocation.DefaultDirectory);
         readonly TextBox search = new TextBox();
-        readonly ListBox list = new ListBox();
+        readonly BufferedRows list = new BufferedRows();
         readonly Label status = new Label(), detailTitle = new Label(), detailMeta = new Label();
         readonly TextBox preview = new TextBox();
         readonly PictureBox picture = new PictureBox();
-        readonly ComboBox groups = new ComboBox();
+        string activeGroup;
         readonly System.Windows.Forms.Timer capture = new System.Windows.Forms.Timer(), foreground = new System.Windows.Forms.Timer(), save = new System.Windows.Forms.Timer();
         readonly NotifyIcon tray = new NotifyIcon();
         readonly List<Button> nav = new List<Button>();
@@ -76,25 +76,23 @@ namespace WinCopy {
             if (loading) return; loading = true;
             var selectedId = resetSelection || Selected == null ? "" : Selected.Id;
             resetSelection = false;
-            hovered = -1;
-            string group = groups.SelectedItem as string ?? "所有分组";
-            groups.Items.Clear(); groups.Items.Add("所有分组"); foreach (var g in db.Items.Where(x => x.Snippet).Select(x => x.Group).Distinct().OrderBy(x => x)) groups.Items.Add(g);
-            groups.SelectedItem = groups.Items.Contains(group) ? group : "所有分组"; groups.Enabled = view == "常用片段"; groups.Visible = false;
+            list.SetHover(-1);
+            if (activeGroup != null && !db.Items.Any(x => x.Snippet && x.Group == activeGroup)) activeGroup = null;
             SyncGroupStrip();
             thumbnails.Retain(db.Items);
             var q = search.Text.Trim();
             var items = view == "全部历史" && q.Length > 0 ? db.Items.AsEnumerable() : db.Items.Where(x => view == "常用片段" ? x.Snippet : view == "收藏" ? x.Pinned : !x.Snippet && (view == "全部历史" || x.Kind == view));
-            if (view == "常用片段" && (string)groups.SelectedItem != "所有分组") items = items.Where(x => x.Group == (string)groups.SelectedItem);
+            if (view == "常用片段" && activeGroup != null) items = items.Where(x => x.Group == activeGroup);
             if (q.Length > 0) items = items.Where(x => Matches(x.Text,q) || (x.Image != null && Matches(x.Preview,q)) || Matches(x.Source,q) ||
                 (x.Snippet && (Matches(x.Title,q) || Matches(x.Group,q))));
             list.BeginUpdate(); list.Items.Clear(); foreach (var c in view=="常用片段"?db.OrderedSnippets().Where(new HashSet<Clip>(items).Contains):items.OrderByDescending(x => x.Created)) list.Items.Add(c); list.EndUpdate();
             foreach (var b in nav) { b.BackColor = b.Text == view ? Accent : Color.FromArgb(247, 248, 250); b.ForeColor = b.Text == view ? Color.White : Ink; }
-            emptyState.Visible = list.Items.Count == 0;
+            emptyState.Visible = !groupPanel.Visible && list.Items.Count == 0;
             emptyState.Text = q.Length > 0 ? "没有匹配的内容\n\n试试其他关键词，或清除搜索" :
                 view == "收藏" ? "还没有收藏 · 选中记录后点击收藏" :
                 view == "常用片段" ? "点击下方「新建」保存第一条片段" :
                 paused ? "记录已暂停，可在更多菜单中恢复" : "复制文字、图片或文件后在这里查看";
-            if (emptyState.Visible) emptyState.BringToFront();
+            if (emptyState.Visible && !groupPanel.Visible) emptyState.BringToFront();
             int index = list.Items.Cast<Clip>().ToList().FindIndex(x => x.Id == selectedId);
             list.SelectedIndex = index >= 0 ? index : list.Items.Count > 0 ? 0 : -1;
             loading = false;
@@ -107,14 +105,15 @@ namespace WinCopy {
             return value != null && value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
         }
         string DefaultStatus {
-            get { return "↑ ↓ 选择     Enter " + (db.AutoPaste ? "粘贴     Ctrl + Enter 复制" : "复制") + "     Esc " + (search.TextLength > 0 ? "清除搜索" : "收起"); }
+            get { if (groupPanel.Visible) return "↑ ↓ 选择分组     Enter 确认     Esc 返回";
+                return "↑ ↓ 选择     Enter " + (db.AutoPaste ? "粘贴     Ctrl + Enter 复制" : "复制") + "     Esc " + (search.TextLength > 0 ? "清除搜索" : "收起"); }
         }
         void ShowDetail() {
             if (loading) return; var c = Selected;
             primaryAction.Text = db.AutoPaste ? "粘贴  ↵" : "复制  ↵";
             tips.SetToolTip(primaryAction, db.AutoPaste ? "粘贴到之前的应用 · Enter" : "复制到剪贴板 · Enter");
             copyAction.Visible = db.AutoPaste;
-            primaryAction.Enabled = pinAction.Enabled = copyAction.Enabled = c != null;
+            primaryAction.Enabled = pinAction.Enabled = copyAction.Enabled = c != null && !groupPanel.Visible;
             pinAction.Text = c != null && c.Pinned ? "已收藏" : "收藏";
             pinAction.AccessibleName = c != null && c.Pinned ? "取消收藏当前记录" : "收藏当前记录";
             if (picture.Image != null) { var old = picture.Image; picture.Image = null; old.Dispose(); }
@@ -171,7 +170,7 @@ namespace WinCopy {
                 loading = true;
                 search.Clear();
                 view = "全部历史";
-                groups.SelectedIndex = 0;
+                activeGroup = null;
                 resetSelection = true;
                 loading = false;
             }
@@ -212,6 +211,12 @@ namespace WinCopy {
             } catch (Exception ex) { MessageBox.Show("复制失败，请稍后重试。\n" + ex.Message, "winCopy"); }
         }
         void HandleKeys(object sender, KeyEventArgs e) {
+            if (groupPanel.Visible && HandleGroupKey(e)) return;
+            if (view == "常用片段" && e.KeyData == (Keys.Control | Keys.G)) {
+                ToggleGroups();
+                e.SuppressKeyPress = true;
+                return;
+            }
             if (e.KeyCode == Keys.Escape) {
                 if (search.TextLength > 0) { search.Clear(); search.Focus(); }
                 else Hide();
@@ -239,7 +244,7 @@ namespace WinCopy {
             if (original != null && original.Kind != "文本") { SetStatus("只有文本可以保存为片段"); return; }
             using (var editor = new SnippetEditor(original, db.GetGroups())) if (editor.ShowDialog(this) == DialogResult.OK) {
                 var c = original != null && original.Snippet ? original : new Clip(); c.Snippet = true; c.Title = editor.TitleValue; c.Group = editor.GroupValue; c.Text = editor.BodyValue; c.Html = ""; c.Rtf = ""; c.Created = DateTime.Now;
-                if (!db.Items.Contains(c)) db.Items.Insert(0, c); view = "常用片段"; search.Clear(); Changed(); groups.SelectedItem = c.Group; RefreshItems(); list.SelectedItem = c;
+                if (!db.Items.Contains(c)) db.Items.Insert(0, c); view = "常用片段"; search.Clear(); Changed(); activeGroup = c.Group; RefreshItems(); list.SelectedItem = c;
             }
         }
         void Settings() {

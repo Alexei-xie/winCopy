@@ -33,6 +33,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Image regression tests failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Usability test compilation failed.' }
 & (Join-Path $dist 'UsabilityRegression.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Usability regression tests failed.' }
+& $compiler /nologo /target:exe /codepage:65001 "/out:$dist\PopupRegression.exe" "/reference:$dist\winCopy.exe" /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'tests\PopupRegression.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Popup test compilation failed.' }
+& (Join-Path $dist 'PopupRegression.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Popup regression tests failed.' }
 & $compiler /nologo /target:exe /codepage:65001 "/out:$dist\ManagementRegression.exe" "/reference:$dist\winCopy.exe" /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'tests\ManagementRegression.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Management test compilation failed.' }
 & (Join-Path $dist 'ManagementRegression.exe')

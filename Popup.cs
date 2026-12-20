@@ -97,9 +97,10 @@ namespace WinCopy {
             }; layout.Controls.Add(searchBox, 0, 1);
             BuildGroupStrip(layout);
             var listHost = new RoundedPanel { Padding = new Padding(6), Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.White };
-            list.Dock = DockStyle.Fill; list.BorderStyle = BorderStyle.None; list.DrawMode = DrawMode.OwnerDrawFixed; list.ItemHeight = 56; list.IntegralHeight = false; list.BackColor = Color.White; list.DrawItem += DrawModernItem;
+            list.Dock = DockStyle.Fill; list.ItemHeight = 56; list.DrawItem += DrawModernItem;
             list.SelectedIndexChanged += delegate { ShowDetail(); }; SetupListMouse(); list.AccessibleName = "历史记录"; listHost.Controls.Add(list);
             emptyState.Dock = DockStyle.Fill; emptyState.TextAlign = ContentAlignment.MiddleCenter; emptyState.ForeColor = Muted; emptyState.Text = "还没有复制记录\n\n复制文字、图片或文件即可开始"; listHost.Controls.Add(emptyState); layout.Controls.Add(listHost, 0, 4);
+            BuildGroupPanel(listHost);
             var detail = new RoundedTable { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(12, 6, 12, 6), Margin = new Padding(0, 6, 0, 0), BackColor = Color.White };
             detail.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); detail.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); detailTitle.Dock = DockStyle.Fill; detailTitle.ForeColor = Muted; detailTitle.AutoEllipsis = true; detailTitle.Font = new Font(Font.FontFamily, 9); detail.Controls.Add(detailTitle, 0, 0);
             var content = new Panel { Dock = DockStyle.Fill }; preview.Dock = DockStyle.Fill; preview.Multiline = true; preview.ReadOnly = true; preview.BorderStyle = BorderStyle.None; preview.BackColor = detail.BackColor; preview.ScrollBars = ScrollBars.Vertical; preview.Font = new Font(Font.FontFamily, 9); picture.Dock = DockStyle.Fill; picture.SizeMode = PictureBoxSizeMode.Zoom; picture.Cursor=Cursors.Hand; picture.AccessibleName="图片预览，点击放大"; tips.SetToolTip(picture,"点击放大查看图片"); picture.Click+=delegate{OpenImagePreview();}; content.Controls.Add(preview); content.Controls.Add(picture); detail.Controls.Add(content, 0, 1); layout.Controls.Add(detail, 0, 5);

@@ -49,12 +49,14 @@ namespace WinCopy {
         }
         public int ClearHistory() { return Items.RemoveAll(x => !x.Snippet && !x.Pinned); }
         public string[] GetGroups() {
-            var available=Items.Where(x=>x.Snippet).Select(x=>x.Group).Distinct().ToList();
-            return GroupOrder.Where(available.Contains).Concat(available.Where(x=>!GroupOrder.Contains(x)).OrderBy(x=>x)).Distinct().ToArray();
+            var available=new HashSet<string>(Items.Where(x=>x.Snippet).Select(x=>x.Group));
+            var ordered=GroupOrder.Where(available.Remove).ToList();
+            return ordered.Concat(available.OrderBy(x=>x)).ToArray();
         }
         public List<Clip> OrderedSnippets() {
             var order=SnippetOrder.Select((id,index)=>new {id,index}).GroupBy(x=>x.id).ToDictionary(g=>g.Key,g=>g.First().index);
-            return GetGroups().SelectMany(group=>Items.Where(x=>x.Snippet&&x.Group==group).OrderBy(x=>order.ContainsKey(x.Id)?order[x.Id]:Int32.MaxValue).ThenByDescending(x=>x.Created)).ToList();
+            var byGroup=Items.Where(x=>x.Snippet).ToLookup(x=>x.Group);
+            return GetGroups().SelectMany(group=>byGroup[group].OrderBy(x=>order.ContainsKey(x.Id)?order[x.Id]:Int32.MaxValue).ThenByDescending(x=>x.Created)).ToList();
         }
         public void RemoveEmptyGroups() {
             var ids=new HashSet<string>(Items.Where(x=>x.Snippet).Select(x=>x.Id));SnippetOrder=SnippetOrder.Where(ids.Contains).Distinct().ToList();
