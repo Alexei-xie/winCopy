@@ -23,10 +23,35 @@ namespace WinCopy {
         public string Title = "";
         public string Group = "常用";
         public string Preview { get { return Snippet ? Title : Kind == "图片" ? "图片 · " + Text : Text; } }
+        // Captured image buffers are immutable. Replacing a buffer or a text field invalidates the cache.
+        string hash, lastKind, lastText, lastHtml, lastRtf;
+        byte[] lastImage;
+        string[] lastFiles;
+        long payloadBytes;
+        bool Unchanged {
+            get { return ReferenceEquals(lastFiles, Files) && ReferenceEquals(lastImage, Image) && ReferenceEquals(lastKind, Kind) &&
+                ReferenceEquals(lastText, Text) && ReferenceEquals(lastHtml, Html) && ReferenceEquals(lastRtf, Rtf); }
+        }
+        internal Clip Snapshot() { return (Clip)MemberwiseClone(); }
+        internal long PayloadBytes {
+            get {
+                if (!Unchanged) RefreshPayload();
+                return payloadBytes;
+            }
+        }
+        void RefreshPayload() {
+            hash = null;
+            lastFiles = Files; lastImage = Image; lastKind = Kind; lastText = Text; lastHtml = Html; lastRtf = Rtf;
+            payloadBytes = (Image == null ? 0L : Image.LongLength) + Encoding.UTF8.GetByteCount(Text ?? "") +
+                Encoding.UTF8.GetByteCount(Html ?? "") + Encoding.UTF8.GetByteCount(Rtf ?? "");
+            if (Files != null) foreach (var path in Files) payloadBytes += Encoding.UTF8.GetByteCount(path ?? "");
+        }
         public string Fingerprint() {
+            if (hash != null && Unchanged) return hash;
+            if (!Unchanged) RefreshPayload();
             using (var sha = SHA256.Create()) {
                 var data = Image ?? Encoding.UTF8.GetBytes(Kind + "\0" + Text + "\0" + Html + "\0" + Rtf);
-                return Convert.ToBase64String(sha.ComputeHash(data));
+                return hash = Convert.ToBase64String(sha.ComputeHash(data));
             }
         }
     }
@@ -41,9 +66,17 @@ namespace WinCopy {
         public string Hotkey = "V";
         public string ExcludedApps = "KeePass,KeePassXC,1Password,Bitwarden";
         public bool RememberHistory = true;
+        internal Database Snapshot(bool forStorage) {
+            var copy = (Database)MemberwiseClone();
+            copy.Items = Items.Where(x => !forStorage || RememberHistory || x.Pinned || x.Snippet)
+                .Select(x => x.Snapshot()).ToList();
+            copy.GroupOrder = new List<string>(GroupOrder);
+            copy.SnippetOrder = new List<string>(SnippetOrder);
+            return copy;
+        }
         public void Add(Clip clip) {
             var hash = clip.Fingerprint();
-            var old = Items.FirstOrDefault(x => !x.Snippet && x.Fingerprint() == hash);
+            var old = Items.FirstOrDefault(x => !x.Snippet && (x.Image == null) == (clip.Image == null) && x.Fingerprint() == hash);
             if (old != null) { clip.Pinned = old.Pinned; Items.Remove(old); }
             Items.Insert(0, clip); Prune();
         }
@@ -66,15 +99,16 @@ namespace WinCopy {
         public void Prune() {
             Limit=Math.Max(20,Math.Min(2000,Limit)); RetentionDays=Math.Max(1,Math.Min(365,RetentionDays));
             RemoveEmptyGroups();
-            Items.RemoveAll(x => !x.Snippet && !x.Pinned && x.Created < DateTime.Now.AddDays(-Math.Max(1, RetentionDays)));
-            var excess = Items.Where(x => !x.Snippet && !x.Pinned).Skip(Math.Max(20, Math.Min(2000, Limit))).ToList();
-            foreach (var x in excess) Items.Remove(x);
-            // Keep the persisted payload bounded even when large images are copied repeatedly.
-            long bytes = 0;
-            foreach (var x in Items.ToList()) {
-                bytes += x.Image == null ? Encoding.UTF8.GetByteCount(x.Text ?? "") : x.Image.Length;
-                if (bytes > 64L * 1024 * 1024 && !x.Pinned && !x.Snippet) Items.Remove(x);
-            }
+            var cutoff = DateTime.Now.AddDays(-RetentionDays);
+            int count = 0;
+            long remaining = 64L * 1024 * 1024;
+            Items.RemoveAll(x => {
+                if (x.Snippet || x.Pinned) return false;
+                if (x.Created < cutoff || count >= Limit || x.PayloadBytes > remaining) return true;
+                remaining -= x.PayloadBytes;
+                count++;
+                return false;
+            });
         }
     }
     public class Store {
@@ -86,19 +120,21 @@ namespace WinCopy {
             if (!File.Exists(FilePath)) return new Database();
             var clear = ProtectedData.Unprotect(File.ReadAllBytes(FilePath), null, DataProtectionScope.CurrentUser);
             using (var ms = new MemoryStream(clear)) {
-                var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 150000000 };
+                var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+                    // Earlier XmlSerializer versions emitted numeric references such as &#xB;.
+                    // Only allow these inside the authenticated local store, never in imported XML.
+                    CheckCharacters = false, MaxCharactersInDocument = clear.LongLength };
                 using (var reader = XmlReader.Create(ms, settings)) {
                     var db = (Database)Serializer.Deserialize(reader); db.Prune(); return db;
                 }
             }
         }
         public void Save(Database db) {
+            SaveSnapshot(db.Snapshot(true));
+        }
+        internal void SaveSnapshot(Database snapshot) {
             Directory.CreateDirectory(DirectoryPath);
-            byte[] clear;
-            using (var ms = new MemoryStream()) {
-                var persisted = new Database { Items = db.Items.Where(x => db.RememberHistory || x.Pinned || x.Snippet).ToList(), GroupOrder = db.GroupOrder, SnippetOrder = db.SnippetOrder, PopupPositionSet = db.PopupPositionSet, PopupX = db.PopupX, PopupY = db.PopupY, Limit = db.Limit, RetentionDays = db.RetentionDays, AutoPaste = db.AutoPaste, CaptureImages = db.CaptureImages, Hotkey = db.Hotkey, ExcludedApps = db.ExcludedApps, RememberHistory = db.RememberHistory };
-                Serializer.Serialize(ms, persisted); clear = ms.ToArray();
-            }
+            var clear = DataManagement.Serialize(snapshot);
             var temp = FilePath + ".tmp";
             File.WriteAllBytes(temp, ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser));
             if (File.Exists(FilePath)) File.Replace(temp, FilePath, null); else File.Move(temp, FilePath);

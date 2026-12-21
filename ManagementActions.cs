@@ -29,7 +29,7 @@ namespace WinCopy {
     }
     public partial class MainWindow {
         void CommitManagedData(Database next){
-            if(storageBlocked)throw new IOException("当前数据存储不可用，未保存更改。");SnippetTemplates.ValidateKeys(next);store.Save(next);
+            if(storageBlocked)throw new IOException("当前数据存储不可用，未保存更改。");SnippetTemplates.ValidateKeys(next);FinishWrites();store.Save(next);
             save.Stop();ClearUndo();db.Items=next.Items;db.GroupOrder=next.GroupOrder;db.SnippetOrder=next.SnippetOrder;shortcutSignature=null;SyncSnippetHotkeys();RefreshItems();
         }
         DialogResult ShowSnippetManager(SnippetManager manager,Form owner){manager.ShortcutAvailable=CheckSnippetShortcut;return manager.ShowDialog(owner);}

@@ -10,9 +10,18 @@ using System.Xml.Serialization;
 namespace WinCopy {
     public static class DataManagement {
         static readonly XmlSerializer serializer=new XmlSerializer(typeof(Database));
-        public static byte[] Serialize(Database db){using(var stream=new MemoryStream()){serializer.Serialize(stream,db);return stream.ToArray();}}
+        public static byte[] Serialize(Database db) {
+            using (var stream = new MemoryStream()) {
+                var settings = new XmlWriterSettings {
+                    CheckCharacters=false, NewLineHandling=NewLineHandling.Entitize,
+                    Encoding=new UTF8Encoding(false)
+                };
+                using (var writer=XmlWriter.Create(stream,settings)) serializer.Serialize(writer,db);
+                return stream.ToArray();
+            }
+        }
         public static Database Read(byte[] bytes){
-            using(var stream=new MemoryStream(bytes))using(var reader=XmlReader.Create(stream,new XmlReaderSettings {DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=150000000})){
+            using(var stream=new MemoryStream(bytes))using(var reader=XmlReader.Create(stream,new XmlReaderSettings {DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,CheckCharacters=false,MaxCharactersInDocument=150000000})){
                 var db=(Database)serializer.Deserialize(reader);
                 Validate(db);
                 db.GroupOrder=db.GroupOrder??new List<string>();db.SnippetOrder=db.SnippetOrder??new List<string>();return db;
@@ -24,7 +33,14 @@ namespace WinCopy {
                     if(c==null||String.IsNullOrEmpty(c.Id)||!ids.Add(c.Id)||c.Text==null||c.Title==null||c.Group==null||c.Kind==null||c.Html==null||c.Rtf==null||c.Source==null||c.Text.Length>1000000||c.Html.Length+c.Rtf.Length>2000000||c.Title.Length>100||c.Group.Length>80||c.Image!=null&&c.Image.Length>8*1024*1024||c.Files!=null&&c.Files.Length>10000)throw new InvalidDataException("备份包含无效记录。");
                 }
         }
-        public static Database Clone(Database db){return Read(Serialize(db));}
+        public static Database Clone(Database db) {
+            var clone = db.Snapshot(false);
+            foreach (var c in clone.Items) {
+                if (c.Image != null) c.Image = (byte[])c.Image.Clone();
+                if (c.Files != null) c.Files = (string[])c.Files.Clone();
+            }
+            return clone;
+        }
         public static int Merge(Database target,Database incoming){
             var restoredOrder=incoming.OrderedSnippets();int added=0;var ids=new HashSet<string>(target.Items.Select(x=>x.Id));
             var history=target.Items.Where(x=>!x.Snippet).GroupBy(x=>x.Fingerprint()).ToDictionary(g=>g.Key,g=>g.First());

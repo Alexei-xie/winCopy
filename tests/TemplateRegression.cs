@@ -24,7 +24,7 @@ class TemplateRegression {
         Reject(()=>SnippetTemplates.Render("{{缺少}}",values,now),"Missing variable rejected");Reject(()=>SnippetTemplates.Variables(String.Join(" ",Enumerable.Range(0,21).Select(i=>"{{v"+i+"}}"))),"Variable count bounded");
         Reject(()=>SnippetTemplates.NormalizeKey("F12"),"Invalid key rejected");Check(SnippetTemplates.NormalizeKey("q")=="Q","Key normalization");
         var clip=new Clip{Snippet=true,Title="问候模板",Text="{{date}} 你好，{{姓名}}！",IsTemplate=true,ShortcutKey="Q"};var db=new Database{Hotkey="J"};db.Items.Add(clip);
-        var copy=DataManagement.Clone(db);Check(copy.Items[0].IsTemplate&&copy.Items[0].ShortcutKey=="Q","Serialized automation metadata");copy.Items.Add(new Clip{Snippet=true,ShortcutKey="Q"});Reject(()=>SnippetTemplates.ValidateKeys(copy),"Duplicate key rejected");
+        var copy=DataManagement.Read(DataManagement.Serialize(db));Check(copy.Items[0].IsTemplate&&copy.Items[0].ShortcutKey=="Q","Serialized automation metadata");copy.Items.Add(new Clip{Snippet=true,ShortcutKey="Q"});Reject(()=>SnippetTemplates.ValidateKeys(copy),"Duplicate key rejected");
         Reject(()=>SnippetTemplates.Render(String.Concat(Enumerable.Repeat("{{姓名}}",101)),new Dictionary<string,string>{{"姓名",new string('x',10000)}},now),"Expanded content size bounded");
         var target=new Database();DataManagement.Merge(target,DataManagement.Clone(db));Check(target.Items[0].IsTemplate&&target.Items[0].ShortcutKey=="","Backup merge retains templates and clears imported bindings");
         using(var options=new SnippetOptionsDialog(clip)){options.Show();Application.DoEvents();Check(options.IsTemplate&&options.ShortcutKey=="Q","Options retain state");Shot(options,"template-options.png");options.Close();}

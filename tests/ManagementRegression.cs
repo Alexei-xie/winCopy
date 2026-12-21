@@ -26,6 +26,19 @@ class ManagementRegression {
         using(var prompt=new BackupPasswordDialog(true)){prompt.Show();Application.DoEvents();Shot(prompt,"backup-password.png");prompt.Close();}
         using(var main=new MainWindow(false)){
             var flags=BindingFlags.Instance|BindingFlags.NonPublic;typeof(MainWindow).GetField("storageBlocked",flags).SetValue(main,false);typeof(MainWindow).GetField("db",flags).SetValue(main,db);
+            typeof(MainWindow).GetField("store",flags).SetValue(main,store);
+            Action<string> call = name=>typeof(MainWindow).GetMethod(name,flags).Invoke(main,null);
+            string original = a.Text;
+            call("QueueSave");
+            a.Text="edited during write";
+            call("FinishWrites");
+            Check(store.Load().Items.First(x=>x.Id==a.Id).Text==original,"Save uses a stable snapshot");
+            db.Items.Add(new Clip {Text="temporary"});
+            call("QueueSave");
+            db.ClearHistory();
+            call("SaveNow");
+            var final=store.Load();
+            Check(final.Items.Count==3 && final.Items.First(x=>x.Id==a.Id).Text==a.Text,"Older writes cannot resurrect cleared records");
             string blocked=Path.Combine(path,"blocked");File.WriteAllText(blocked,"not a directory");typeof(MainWindow).GetField("store",flags).SetValue(main,new Store(blocked));
             var next=DataManagement.Clone(db);next.Items.Clear();Reject(()=>typeof(MainWindow).GetMethod("CommitManagedData",flags).Invoke(main,new object[]{next}),"Failed storage commit must fail");Check(db.Items.Count==3,"Failed commit preserves live records");typeof(MainWindow).GetField("storageBlocked",flags).SetValue(main,true);
         }

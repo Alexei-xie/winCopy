@@ -40,6 +40,19 @@ namespace WinCopy {
         string view = "全部历史";
         bool paused, quitting, loading, startupHidden, storageBlocked;
         uint ownSequence, pendingSequence;
+        string pendingSource, pendingForeground;
+        int pasteRequest;
+        internal static bool Excluded(string settings, params string[] sources) {
+            foreach (var entry in (settings ?? "").Split(',')) {
+                string name = entry.Trim();
+                if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0,name.Length-4);
+                if (name.Length > 0 && sources.Any(x=>String.Equals(x,name,StringComparison.OrdinalIgnoreCase))) return true;
+            }
+            return false;
+        }
+        internal static bool CanPaste(int request, int latest, uint expected, uint actual) {
+            return request == latest && expected != 0 && actual == expected;
+        }
         int attempts;
         IntPtr target;
         public MainWindow(bool background) {
@@ -53,10 +66,10 @@ namespace WinCopy {
             KeyPreview = true; SetupPopup(); BuildUi();
             capture.Interval = 90; capture.Tick += CaptureTick;
             foreground.Interval = 250; foreground.Tick += delegate { var h = Native.GetForegroundWindow(); if (h != IntPtr.Zero && Native.ProcessName(h) != System.Diagnostics.Process.GetCurrentProcess().ProcessName) target = h; }; foreground.Start();
-            save.Interval = 650; save.Tick += delegate { save.Stop(); SaveNow(); };
+            save.Interval = 650; save.Tick += delegate { save.Stop(); QueueSave(); };
             tray.Icon = Icon; tray.Text = "winCopy · Ctrl + Alt + " + db.Hotkey; tray.Visible = true;
             var menu = new ContextMenuStrip(); menu.Items.Add("打开 winCopy", null, delegate { OpenPanel(); });
-            var pause = new ToolStripMenuItem("暂停记录") { CheckOnClick = true }; menu.Opening += delegate { pause.Checked = paused; }; pause.Click += delegate { paused = pause.Checked; RefreshItems(); }; menu.Items.Add(pause);
+            var pause = new ToolStripMenuItem("暂停记录") { CheckOnClick = true }; menu.Opening += delegate { pause.Checked = paused; }; pause.Click += delegate { paused = pause.Checked; if (paused) capture.Stop(); RefreshItems(); }; menu.Items.Add(pause);
             menu.Items.Add("设置", null, delegate { OpenPanel(); Settings(); }); menu.Items.Add("检查更新", null, delegate { ShowUpdate(); }); menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出 winCopy", null, delegate { quitting = true; Close(); }); tray.ContextMenuStrip = menu; tray.DoubleClick += delegate { OpenPanel(); };
             Shown += delegate { if (startupHidden) Hide(); else search.Focus(); };
@@ -129,7 +142,40 @@ namespace WinCopy {
         }
         void UpdateActivity() { activityLabel.Text = paused ? "已暂停 · 更多中恢复" : "●  记录中    Ctrl + Alt + " + db.Hotkey; }
         void Changed() { db.Prune(); SyncSnippetHotkeys(); RefreshItems(); save.Stop(); save.Start(); }
-        void SaveNow() { if (storageBlocked) return; try { store.Save(db); } catch (Exception ex) { SetStatus("保存失败：" + ex.Message); } }
+        System.Threading.Tasks.Task backgroundWrite;
+        int writeGeneration;
+        void QueueSave() {
+            if (storageBlocked || quitting || IsDisposed) return;
+            // Only the UI thread schedules work. Coalesce edits while a previous write is running.
+            if (backgroundWrite != null && !backgroundWrite.IsCompleted) { save.Start(); return; }
+            var snapshot = db.Snapshot(true);
+            var destination = store;
+            int generation = ++writeGeneration;
+            backgroundWrite = System.Threading.Tasks.Task.Run(delegate {
+                try { destination.SaveSnapshot(snapshot); }
+                catch (Exception ex) {
+                    string error = ex.Message;
+                    try {
+                        BeginInvoke((Action)delegate {
+                            if (generation != writeGeneration || quitting || IsDisposed) return;
+                            SetStatus("保存失败：" + error);
+                            tray.ShowBalloonTip(3000, "winCopy", "历史未能保存，请检查存储目录和可用空间。", ToolTipIcon.Warning);
+                        });
+                    } catch (InvalidOperationException) { }
+                }
+            });
+        }
+        void FinishWrites() {
+            ++writeGeneration;
+            if (backgroundWrite != null) backgroundWrite.Wait();
+            backgroundWrite = null;
+        }
+        void SaveNow() {
+            save.Stop();
+            FinishWrites();
+            if (storageBlocked) return;
+            try { store.Save(db); } catch (Exception ex) { SetStatus("保存失败：" + ex.Message); }
+        }
         protected override void OnHandleCreated(EventArgs e) {
             base.OnHandleCreated(e); SyncSnippetHotkeys(); if (!Native.AddClipboardFormatListener(Handle)) SetStatus("无法注册剪贴板监听");
             if (!RegisterShortcut(db.Hotkey)) BeginInvoke((Action)delegate { MessageBox.Show("Ctrl + Alt + " + db.Hotkey + " 已被其他应用占用，请在设置中更改。", "winCopy"); });
@@ -138,14 +184,25 @@ namespace WinCopy {
         bool RegisterShortcut(string key) { return Native.RegisterHotKey(Handle, 1, 0x4003, (uint)key.ToUpperInvariant()[0]); }
         protected override void WndProc(ref Message m) {
             if (m.Msg == 0x0312) { if(m.WParam.ToInt32()==1)OpenPanel();else UseSnippetShortcut(m.WParam.ToInt32()); }
-            if (m.Msg == 0x031D && !paused) { pendingSequence = Native.GetClipboardSequenceNumber(); if (pendingSequence != ownSequence) { attempts = 0; capture.Stop(); capture.Start(); } }
+            if (m.Msg == 0x031D && !paused && !quitting) {
+                capture.Stop();
+                pendingSequence = Native.GetClipboardSequenceNumber();
+                if (pendingSequence != ownSequence) {
+                    pendingForeground = Native.ProcessName(Native.GetForegroundWindow());
+                    pendingSource = Native.ProcessName(Native.GetClipboardOwner());
+                    attempts = 0;
+                    if (!Excluded(db.ExcludedApps, pendingSource, pendingForeground)) capture.Start();
+                }
+            }
             base.WndProc(ref m);
         }
         void CaptureTick(object sender, EventArgs e) {
-            capture.Stop(); if (paused || pendingSequence == ownSequence) return;
+            capture.Stop();
+            uint sequence = pendingSequence;
+            if (paused || sequence == ownSequence || sequence != Native.GetClipboardSequenceNumber()) return;
             try {
-                string source = Native.ProcessName(Native.GetForegroundWindow());
-                if (db.ExcludedApps.Split(',').Any(x => x.Trim().Length > 0 && String.Equals(Path.GetFileNameWithoutExtension(x.Trim()), source, StringComparison.OrdinalIgnoreCase))) return;
+                string source = String.IsNullOrEmpty(pendingSource) ? pendingForeground : pendingSource;
+                if (Excluded(db.ExcludedApps, pendingSource, pendingForeground, Native.ProcessName(Native.GetClipboardOwner()))) return;
                 var data = Clipboard.GetDataObject(); if (data == null) return;
                 if (data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing") || data.GetDataPresent("Clipboard Viewer Ignore")) return;
                 var clip = new Clip { Source = source };
@@ -158,8 +215,15 @@ namespace WinCopy {
                     clip.Rtf = data.GetDataPresent(DataFormats.Rtf) ? data.GetData(DataFormats.Rtf) as string ?? "" : "";
                     if (clip.Html.Length + clip.Rtf.Length > 2000000) { clip.Html = ""; clip.Rtf = ""; }
                 } else return;
-                if (Native.GetClipboardSequenceNumber() != pendingSequence) return;
-                db.Add(clip); Changed();
+                if (paused || sequence != pendingSequence || Native.GetClipboardSequenceNumber() != sequence) return;
+                db.Add(clip);
+                if (Visible) RefreshItems();
+                else if (list.Items.Count > 0) {
+                    list.Items.Clear();
+                    thumbnails.Retain(db.Items);
+                }
+                save.Stop();
+                save.Start();
             } catch (System.Runtime.InteropServices.ExternalException) { if (++attempts < 8) capture.Start(); else SetStatus("剪贴板忙，本次读取已跳过"); }
             catch (Exception ex) { SetStatus("无法读取该内容：" + ex.Message); }
         }
@@ -189,7 +253,9 @@ namespace WinCopy {
             if(c==null)return;
             if(plain && c.Image!=null){NotifyAction("图片不支持纯文本粘贴");return;}
             try {
+                int request = ++pasteRequest;
                 var intendedTarget=target;c=ExpandSnippet(c);if(c==null)return;target=intendedTarget;
+                if (request != pasteRequest) return;
                 var data = new DataObject();
                 if (c.Image != null && !plain) { using (var ms = new MemoryStream(c.Image)) using (var image = Image.FromStream(ms)) using (var bitmap = new Bitmap(image)) { data.SetData(DataFormats.Bitmap, bitmap); Clipboard.SetDataObject(data, true, 5, 50); } }
                 else {
@@ -197,7 +263,9 @@ namespace WinCopy {
                     else { data.SetText(c.Text, TextDataFormat.UnicodeText); if (!plain) { if (c.Html.Length > 0) data.SetData(DataFormats.Html, c.Html); if (c.Rtf.Length > 0) data.SetData(DataFormats.Rtf, c.Rtf); } }
                     Clipboard.SetDataObject(data, true, 5, 50);
                 }
-                ownSequence = Native.GetClipboardSequenceNumber();
+                uint writtenSequence = Native.GetClipboardSequenceNumber();
+                ownSequence = writtenSequence;
+                if (request != pasteRequest) return;
                 if (copyOnly || !db.AutoPaste) { NotifyAction("已复制到剪贴板"); return; }
                 var destination = target;
                 if (destination == IntPtr.Zero || !Native.IsWindow(destination)) { SetStatus("已复制，请切换到目标应用并按 Ctrl + V"); return; }
@@ -206,6 +274,11 @@ namespace WinCopy {
                 timer.Tick += delegate {
                     if (++ticks < 25 && Native.ModifiersDown()) return;
                     timer.Stop(); timer.Dispose();
+                    if (request != pasteRequest || quitting || IsDisposed) return;
+                    if (!CanPaste(request, pasteRequest, writtenSequence, Native.GetClipboardSequenceNumber())) {
+                        tray.ShowBalloonTip(2500, "winCopy", "剪贴板已更改，已取消本次自动粘贴。", ToolTipIcon.Info);
+                        return;
+                    }
                     if (Native.ModifiersDown() || Native.GetForegroundWindow() != destination || !Native.Paste()) tray.ShowBalloonTip(2500, "winCopy", "内容已复制。请在目标应用中按 Ctrl + V。", ToolTipIcon.Info);
                 }; timer.Start();
             } catch (Exception ex) { MessageBox.Show("复制失败，请稍后重试。\n" + ex.Message, "winCopy"); }
@@ -237,7 +310,7 @@ namespace WinCopy {
             if(count==0){SetStatus("没有可清空的普通历史");return;}
             if(MessageBox.Show(this,"清空全部 "+count+" 条普通历史？\n收藏、常用片段和系统剪贴板不受影响。此操作不可撤销。","清空历史",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
             var previous=db.Items.ToList();db.ClearHistory();
-            try{if(storageBlocked)throw new IOException("当前数据存储不可用。");store.Save(db);save.Stop();ClearUndo();RefreshItems();SetStatus("已清空 "+count+" 条普通历史，收藏和片段已保留");}
+            try{if(storageBlocked)throw new IOException("当前数据存储不可用。");FinishWrites();store.Save(db);save.Stop();ClearUndo();RefreshItems();SetStatus("已清空 "+count+" 条普通历史，收藏和片段已保留");}
             catch(Exception ex){db.Items=previous;RefreshItems();MessageBox.Show(this,"清空未完成，历史已保留。\n"+ex.Message,"winCopy",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
         void EditSnippet(Clip original) {
@@ -256,7 +329,7 @@ namespace WinCopy {
                 try {
                     if(!StorageLocation.Same(f.StorageDirectory,store.DirectoryPath)) {
                         if(storageBlocked)throw new IOException("当前数据读取失败，不能迁移。请先恢复原数据目录再重试。");
-                        save.Stop(); db.Prune();
+                        FinishWrites(); db.Prune();
                         store=new StorageLocation(StorageLocation.DefaultDirectory).Migrate(store,f.StorageDirectory,db);
                     }
                 } catch(Exception ex) {
@@ -273,18 +346,37 @@ namespace WinCopy {
                 try { var root = new XElement("folders", db.OrderedSnippets().GroupBy(x => x.Group).Select(g => new XElement("folder", new XElement("title", g.Key), new XElement("snippets", g.Select(c => new XElement("snippet", new XElement("title", c.Title), new XElement("content", c.Text))))))); new XDocument(root).Save(dialog.FileName); MessageBox.Show("片段已导出为明文 XML，请妥善保管。", "winCopy"); } catch (Exception ex) { MessageBox.Show(ex.Message, "导出失败"); }
             }
         }
+        internal static int ImportValidated(Database target, XDocument document) {
+            var incoming = new List<Clip>();
+            var seen = new HashSet<Tuple<string,string,string>>(target.Items.Where(x=>x.Snippet && !x.IsTemplate)
+                .Select(x=>Tuple.Create(x.Group,x.Title,x.Text)));
+            foreach (var folder in document.Descendants("folder")) {
+                var group = ((string)folder.Element("title") ?? "导入").Trim();
+                foreach (var node in folder.Elements("snippets").Elements("snippet")) {
+                    var body = (string)node.Element("content") ?? "";
+                    var title = ((string)node.Element("title") ?? "未命名").Trim();
+                    if (group.Length == 0 || group.Length > 80 || title.Length == 0 || title.Length > 100 ||
+                        String.IsNullOrWhiteSpace(body) || body.Length > 1000000)
+                        throw new InvalidDataException("分组、标题和内容不能为空，长度上限分别为 80、100 和 1000000 个字符。未导入任何片段。");
+                    if (!seen.Add(Tuple.Create(group,title,body))) continue;
+                    if (target.Items.Count + incoming.Count >= 10000)
+                        throw new InvalidDataException("导入后记录总数将超过 10000 条。未导入任何片段。");
+                    incoming.Add(new Clip { Snippet=true, Group=group, Title=title, Text=body });
+                }
+            }
+            target.Items.AddRange(incoming);
+            return incoming.Count;
+        }
         void ImportSnippets() {
             using (var dialog = new OpenFileDialog { Filter = "Clipy / winCopy 片段 XML|*.xml" }) if (dialog.ShowDialog(this) == DialogResult.OK) {
                 try {
-                    var incoming = new List<Clip>(); using (var reader = XmlReader.Create(dialog.FileName, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 10000000 })) {
-                        var document = XDocument.Load(reader);
-                        foreach (var folder in document.Descendants("folder")) foreach (var s in folder.Elements("snippets").Elements("snippet")) {
-                            var body = (string)s.Element("content") ?? ""; if (body.Length == 0) continue;
-                            incoming.Add(new Clip { Snippet = true, Title = (string)s.Element("title") ?? "未命名", Group = (string)folder.Element("title") ?? "导入", Text = body });
-                        }
-                    }
-                    int added = 0; foreach (var c in incoming) if (!db.Items.Any(x => x.Snippet && x.Title == c.Title && x.Group == c.Group && x.Text == c.Text)) { db.Items.Add(c); added++; }
-                    Changed(); MessageBox.Show("已导入 " + added + " 个片段。", "winCopy");
+                    var next = db.Snapshot(false);
+                    int added;
+                    using (var reader = XmlReader.Create(dialog.FileName, new XmlReaderSettings {
+                        DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 10000000
+                    })) added = ImportValidated(next, XDocument.Load(reader));
+                    if (added > 0) CommitManagedData(next);
+                    MessageBox.Show("已导入 " + added + " 个片段。", "winCopy");
                 } catch (Exception ex) { MessageBox.Show("无法导入：" + ex.Message, "winCopy"); }
             }
         }

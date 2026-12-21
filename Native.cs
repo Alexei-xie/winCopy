@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -15,6 +15,7 @@ namespace WinCopy {
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
         [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
@@ -30,7 +31,7 @@ namespace WinCopy {
             return SendInput(4, keys, Marshal.SizeOf(typeof(INPUT))) == 4;
         }
         public static string ProcessName(IntPtr window) {
-            try { uint pid; GetWindowThreadProcessId(window, out pid); return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; }
+            try { uint pid; if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out pid) == 0) return ""; using (var process = Process.GetProcessById((int)pid)) return process.ProcessName; } catch { return ""; }
         }
         public static bool ModifiersDown() { return new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.AnyDown(); }
         static bool AnyDown(this int[] keys) { foreach (int key in keys) if ((GetAsyncKeyState(key) & 0x8000) != 0) return true; return false; }
